@@ -1,6 +1,6 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
-use crate::jobs;
+use crate::jobs::{self, Msg};
 use crate::overlay::{floats, grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, route, stats, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -601,6 +601,7 @@ impl App {
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
+                self.st.outputs = None;
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
@@ -617,6 +618,19 @@ impl App {
                     s.muted = on;
                 }
                 let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
+                self.dirty |= topic::SOUND;
+            }
+            Act::Outputs(exe) => {
+                let open = self.st.outputs.as_ref().is_none_or(|o| o.0 != exe);
+                self.st.outputs = open.then(|| (exe.clone(), None));
+                if open {
+                    route::ask(exe, None, self.link.post(Msg::Route));
+                }
+                self.dirty |= topic::SOUND;
+            }
+            Act::PlayThrough(exe, id) => {
+                self.st.outputs = Some((exe.clone(), Some(id.clone())));
+                route::ask(exe, Some(id), self.link.post(Msg::Route));
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {

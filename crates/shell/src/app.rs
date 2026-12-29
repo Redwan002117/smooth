@@ -1601,6 +1601,22 @@ impl App {
                     s.levels(&v, Duration::from_millis(60));
                 }
             }
+            Msg::Route((exe, chosen)) => {
+                // Not if the list was closed in the meantime, or is that of another program.
+                if st.outputs.as_ref().is_some_and(|o| o.0 == exe) {
+                    let failed = chosen.is_none();
+                    st.outputs = chosen.map(|id| (exe, Some(id)));
+                    self.dirty |= topic::SOUND;
+                    if failed {
+                        // Windows still can, on a page of its own.
+                        self.expect();
+                        self.close(false);
+                        util::thread("open", || {
+                            util::open("ms-settings:apps-volume");
+                        });
+                    }
+                }
+            }
             Msg::Sound(mut s) => {
                 let louder = s.stepped.take().and_then(|(exe, v)| Some((st.owner.get(&st.wins.iter().find(|w| w.exe == exe)?.hwnd)?.clone(), v)));
                 // While a slider is being dragged it knows better.
@@ -2771,6 +2787,7 @@ impl App {
     fn prepare(&mut self, w: &What) {
         self.watch(Some(w));
         self.st.mixer = false;
+        self.st.outputs = None;
         if self.st.reads.is_none() && matches!(w, What::Clips | What::Shot | What::Home) {
             jobs::reads(&self.link);
         }
