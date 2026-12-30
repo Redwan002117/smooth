@@ -2,12 +2,12 @@
 //! position: if Windows changes it, whoever calls it can crash. So the shell never does. A second copy of the program does it, says how
 //! it went and ends. If that one falls, nothing else does.
 use crate::Post;
-use smooth_core::route::{heard, id, path, say};
+use smooth_core::route::{heard, id, path, say, Answer, Ask};
 use std::ffi::c_void;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Diagnostics::Debug::*;
@@ -60,19 +60,35 @@ fn policy() -> Result<IAudioPolicyConfig> {
     }
 }
 
-/// Ask which output was chosen for a program, or choose one first with `to`; empty for none in particular. The answer comes with the
-/// program it is about, and is `None` if it could not be done.
-pub fn ask(exe: String, to: Option<String>, post: Post<(String, Option<String>)>) {
+/// Answers one question after the other, so that the last click wins. The answer comes with the program it is about, and is `None` if
+/// it could not be done. Runs until the sender is dropped, and does nothing while nobody asks.
+pub fn start(post: Post<(String, Option<Answer>)>) -> Sender<Ask> {
+    let (tx, rx) = channel::<Ask>();
     crate::util::thread("route", move || {
-        let run = || {
-            let mut c = Command::new(std::env::current_exe().ok()?);
-            c.arg(HELPER).arg(&exe).args(&to).stdin(Stdio::null()).stderr(Stdio::null());
-            let out = c.output().ok()?;
-            out.status.success().then(|| heard(&String::from_utf8_lossy(&out.stdout)))?
-        };
-        let answer = run();
-        post((exe, answer));
+        while let Ok(first) = rx.recv() {
+            let mut waiting = vec![first];
+            while !waiting.is_empty() {
+                waiting.extend(rx.try_iter());
+                let ask = waiting.remove(0);
+                if ask.outdated(&waiting) {
+                    continue;
+                }
+                let answer = run(&ask);
+                waiting.extend(rx.try_iter());
+                // The next answer is the one to show.
+                if waiting.iter().all(|w| w.exe != ask.exe) {
+                    post((ask.exe, answer));
+                }
+            }
+        }
     });
+    tx
+}
+fn run(ask: &Ask) -> Option<Answer> {
+    let mut c = Command::new(std::env::current_exe().ok()?);
+    c.arg(HELPER).arg(&ask.exe).args(&ask.to).stdin(Stdio::null()).stderr(Stdio::null());
+    let out = c.output().ok()?;
+    heard(&String::from_utf8_lossy(&out.stdout)).filter(|_| out.status.success())
 }
 
 /// What the helper does.
@@ -86,6 +102,10 @@ pub fn help(exe: &str, to: Option<&str>) -> Result<()> {
         });
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let pids = crate::audio::processes(exe)?;
+        let Some(pid) = pids.first() else {
+            println!("{}", say(&Answer::Gone));
+            return Ok(());
+        };
         let windows = policy()?;
         if let Some(to) = to {
             let output = HSTRING::from(path(to));
@@ -97,11 +117,10 @@ pub fn help(exe: &str, to: Option<&str>) -> Result<()> {
                 }
             }
         }
-        let pid = *pids.first().ok_or(E_FAIL)?;
         let mut raw = std::ptr::null_mut();
-        windows.get(pid, eRender, eMultimedia, &mut raw).ok()?;
+        windows.get(*pid, eRender, eMultimedia, &mut raw).ok()?;
         let output: HSTRING = std::mem::transmute(raw);
-        println!("{}", say(id(&output.to_string_lossy())));
+        println!("{}", say(&Answer::Output(id(&output.to_string_lossy()).into())));
         Ok(())
     }
 }
